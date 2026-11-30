@@ -1,3 +1,4 @@
+
 const fs = require('fs');
 const fetch = require('node-fetch');
 const semver = require('semver');
@@ -13,6 +14,7 @@ const GOV_TEMPLATE_PKG_URL =
 
 async function fetchLatestVersion(url) {
   const res = await fetch(url);
+
   if (!res.ok) {
     throw new Error(`Failed to fetch template version from ${url}: HTTP ${res.status}`);
   }
@@ -47,12 +49,15 @@ async function getAllRepos() {
     }
 
     const data = await res.json();
+
     if (!Array.isArray(data)) {
       throw new Error('Expected array of repos but got non-array');
     }
 
     repos.push(...data.filter(repo => !repo.archived));
+
     if (data.length < 100) break;
+
     page++;
   }
 
@@ -64,6 +69,7 @@ async function getPackageDetails(repoName, defaultBranch = 'main') {
 
   try {
     const res = await fetch(url);
+
     if (!res.ok) return null;
 
     const pkg = await res.json();
@@ -92,13 +98,18 @@ async function getPackageDetails(repoName, defaultBranch = 'main') {
 
     if (!nhsKitVersion && !govKitVersion) return null;
 
+    // Node.js version requirement from package.json
+    const nodeVersion = pkg.engines?.node || 'Not specified';
+
     return {
       name: repoName,
       nhsKitVersion,
       govKitVersion,
       nhsFrontend: dependencies['nhsuk-frontend'],
-      govFrontend: dependencies['govuk-frontend']
+      govFrontend: dependencies['govuk-frontend'],
+      nodeVersion
     };
+
   } catch (err) {
     console.warn(`[${repoName}] Skipped - ${err.message}`);
     return null;
@@ -121,6 +132,7 @@ async function getLastCommitter(repoName, branch = 'main') {
 
     const data = await res.json();
     const commit = data[0];
+
     if (!commit) return null;
 
     return (
@@ -128,6 +140,7 @@ async function getLastCommitter(repoName, branch = 'main') {
       commit.author?.login ||
       'Unknown'
     );
+
   } catch (err) {
     console.warn(`[${repoName}] Failed to get last committer: ${err.message}`);
     return null;
@@ -136,11 +149,12 @@ async function getLastCommitter(repoName, branch = 'main') {
 
 function safeMinVersion(v) {
   if (!v || typeof v !== 'string') return null;
+
   return semver.minVersion(v);
 }
 
 /**
- * ✅ UPDATED LOGIC:
+ * Version status:
  * - Repo version >= latest → Up-To-Date (green)
  * - Same major but behind → Slightly Outdated (yellow)
  * - Older major → Outdated (red)
@@ -181,23 +195,28 @@ function generateTable(title, results, latestVersion) {
   return `
     <h2>${title}</h2>
     <p>Latest version: <strong>${latestVersion}</strong></p>
+
     <table>
       <thead>
         <tr>
           <th>Repository</th>
           <th>Kit Version</th>
+          <th>Frontend Version</th>
+          <th>Node.js Version Requirement</th>
           <th>Status</th>
         </tr>
       </thead>
+
       <tbody>
         ${results.map(r => `
           <tr class="${r.className}">
             <td>
               <a href="https://github.com/${ORG}/${r.name}">${r.name}</a>
-              ${r.frontend ? `<br/><small>Frontend: ${r.frontend}</small>` : ''}
               ${r.lastCommitter ? `<br/><small>Last commit made by: ${r.lastCommitter}</small>` : ''}
             </td>
             <td>${r.version}</td>
+            <td>${r.frontend || 'Not specified'}</td>
+            <td>${r.nodeVersion}</td>
             <td>${r.text}</td>
           </tr>`).join('')}
       </tbody>
@@ -211,36 +230,46 @@ async function run() {
   ]);
 
   const repos = await getAllRepos();
+
   const nhsResults = [];
   const govResults = [];
 
   for (const repo of repos) {
     const pkg = await getPackageDetails(repo.name, repo.default_branch);
+
     if (!pkg) continue;
 
-    const lastCommitter = await getLastCommitter(repo.name, repo.default_branch);
+    const lastCommitter = await getLastCommitter(
+      repo.name,
+      repo.default_branch
+    );
 
+    // NHS Prototype Kit repositories
     if (pkg.nhsKitVersion) {
       nhsResults.push({
         name: repo.name,
         version: pkg.nhsKitVersion,
         frontend: pkg.nhsFrontend,
+        nodeVersion: pkg.nodeVersion,
         lastCommitter,
         ...getStatus(pkg.nhsKitVersion, nhsLatest)
       });
     }
 
+    // GOV.UK Prototype Kit repositories
     if (pkg.govKitVersion) {
       govResults.push({
         name: repo.name,
         version: pkg.govKitVersion,
         frontend: pkg.govFrontend,
+        nodeVersion: pkg.nodeVersion,
         lastCommitter,
         ...getStatus(pkg.govKitVersion, govLatest)
       });
     }
   }
 
+  // Sort repositories by kit version (newest first)
   nhsResults.sort(compareVersionsDesc);
   govResults.sort(compareVersionsDesc);
 
@@ -255,28 +284,74 @@ async function run() {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
   <title>Prototype Kit Version Report</title>
+
   <style>
-    body { font-family: sans-serif; padding: 2em; }
-    table { border-collapse: collapse; width: 100%; margin-bottom: 2em; }
-    th, td { border: 1px solid #ccc; padding: 0.5em; text-align: left; }
-    th { background: #eee; }
-    .uptodate { background-color: #d4edda; }
-    .slightly-outdated { background-color: #fff3cd; }
-    .outdated { background-color: #f8d7da; }
-    .unknown { background-color: #e2e3e5; }
-    .last-updated { margin-top: 1em; font-style: italic; color: #555; }
+    body {
+      font-family: sans-serif;
+      padding: 2em;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin-bottom: 2em;
+    }
+
+    th, td {
+      border: 1px solid #ccc;
+      padding: 0.5em;
+      text-align: left;
+    }
+
+    th {
+      background: #eee;
+    }
+
+    .uptodate {
+      background-color: #d4edda;
+    }
+
+    .slightly-outdated {
+      background-color: #fff3cd;
+    }
+
+    .outdated {
+      background-color: #f8d7da;
+    }
+
+    .unknown {
+      background-color: #e2e3e5;
+    }
+
+    .last-updated {
+      margin-top: 1em;
+      font-style: italic;
+      color: #555;
+    }
   </style>
 </head>
+
 <body>
+
   <h1>NHSBSA Prototype Kit Version Report</h1>
+
   ${generateTable('NHS Prototype Kit', nhsResults, nhsLatest)}
+
   ${generateTable('GOV.UK Prototype Kit', govResults, govLatest)}
-  <p class="last-updated">Last Updated: ${lastUpdated}</p>
+
+  <p class="last-updated">
+    Last Updated: ${lastUpdated}
+  </p>
+
 </body>
 </html>`;
 
   fs.writeFileSync(OUTPUT_HTML, html);
+
   console.log(`✅ Report written to ${OUTPUT_HTML}`);
 }
 
